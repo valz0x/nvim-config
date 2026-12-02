@@ -106,6 +106,86 @@ return {
 				-- vim.keymap.set("i", "<C-h>", vim.lsp.buf.signature_help, opts)
 			end
 
+			--- Resolve Visual Studio MSVC and Windows SDK include paths for clangd on Windows.
+			local function windows_msvc_include()
+				if vim.fn.has("win32") ~= 1 then
+					return nil
+				end
+				if vim.env.INCLUDE and vim.env.INCLUDE ~= "" then
+					return vim.env.INCLUDE
+				end
+
+				local function parse_version(path)
+					local name = vim.fs.basename(path)
+					local parts = {}
+					for num in name:gmatch("%d+") do
+						parts[#parts + 1] = tonumber(num)
+					end
+					return parts
+				end
+
+				local function version_gt(a, b)
+					local va, vb = parse_version(a), parse_version(b)
+					for i = 1, math.max(#va, #vb) do
+						local na, nb = va[i] or 0, vb[i] or 0
+						if na ~= nb then
+							return na > nb
+						end
+					end
+					return a > b
+				end
+
+				local function latest_dir(pattern)
+					local dirs = vim.tbl_filter(function(p)
+						return vim.fn.isdirectory(p) == 1
+					end, vim.fn.glob(pattern, false, true))
+					table.sort(dirs, version_gt)
+					return dirs[1]
+				end
+
+				local msvc_candidates = {}
+				for _, vs_base in ipairs({
+					"C:/Program Files/Microsoft Visual Studio",
+					"C:/Program Files (x86)/Microsoft Visual Studio",
+				}) do
+					vim.list_extend(msvc_candidates, vim.fn.glob(vs_base .. "/*/*/VC/Tools/MSVC/*", false, true))
+				end
+				msvc_candidates = vim.tbl_filter(function(p)
+					return vim.fn.isdirectory(p) == 1
+				end, msvc_candidates)
+				table.sort(msvc_candidates, version_gt)
+
+				local paths = {}
+				local msvc_root = msvc_candidates[1]
+				if msvc_root then
+					for _, sub in ipairs({ "include", "ATLMFC/include" }) do
+						local dir = msvc_root .. "/" .. sub
+						if vim.fn.isdirectory(dir) == 1 then
+							paths[#paths + 1] = dir
+						end
+					end
+					local vs_edition = msvc_root:match("^(.*)/VC/Tools/MSVC/")
+					if vs_edition and vim.fn.isdirectory(vs_edition .. "/VC/Auxiliary/VS/include") == 1 then
+						paths[#paths + 1] = vs_edition .. "/VC/Auxiliary/VS/include"
+					end
+				end
+
+				local sdk_root = latest_dir("C:/Program Files (x86)/Windows Kits/10/Include/*")
+				if sdk_root then
+					for _, sub in ipairs({ "ucrt", "um", "shared", "winrt", "cppwinrt" }) do
+						local dir = sdk_root .. "/" .. sub
+						if vim.fn.isdirectory(dir) == 1 then
+							paths[#paths + 1] = dir
+						end
+					end
+				end
+
+				if #paths == 0 then
+					return nil
+				end
+				return table.concat(paths, ";"):gsub("/", "\\")
+			end
+
 			-- Server configurations
 			local servers = {
 				bashls = true,
@@ -252,13 +332,17 @@ return {
 				clangd = {
 					init_options = { clangdFileStatus = true },
 					filetypes = { "c", "cpp" },
+					cmd_env = (function()
+						local include = windows_msvc_include()
+						return include and { INCLUDE = include } or nil
+					end)(),
 				},
 			}
 			-- Setup Mason and install tools
 			require("fidget").setup()
 			require("mason").setup({
 				registries = {
-					"github:Crashdummyy/mason-registry", -- ✅ Corrected address
+					"github:Crashdummyy/mason-registry",
 					"github:mason-org/mason-registry", -- Keep the default registry
 				},
 			})
