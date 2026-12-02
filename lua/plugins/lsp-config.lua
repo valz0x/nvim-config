@@ -247,7 +247,7 @@ return {
 				},
 				templ = true,
 				cssls = true,
-				htmx = true,
+				htmx = false,
 				pyright = true,
 				ts_ls = true,
 				tailwindcss = true,
